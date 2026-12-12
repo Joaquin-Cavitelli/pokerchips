@@ -12,6 +12,7 @@ import {
   advanceAllInStage,
   awardPots,
   canControlDealerActions,
+  canStartNextHand,
   createRoom as engineCreateRoom,
   generateRoomCode,
   handlePlayerAction,
@@ -159,8 +160,8 @@ export function usePokerSocket() {
       if (!room) return;
 
       if (msg.type === 'START_HAND') {
-        if (!canControlDealerActions(room.state, playerId)) {
-          setErrorMsg('Solo el dealer puede iniciar la mano.');
+        if (!canStartNextHand(room.state, playerId)) {
+          setErrorMsg('Solo el siguiente dealer puede iniciar la mano.');
           return;
         }
         const res = startNewHand(room);
@@ -277,10 +278,10 @@ export function usePokerSocket() {
         const isHost = room.state.hostId === playerId;
 
         if (msg.type === 'START_HAND') {
-          if (!canControlDealerActions(room.state, playerId)) {
+          if (!canStartNextHand(room.state, playerId)) {
             return {
               ok: false,
-              error: 'Solo el dealer puede iniciar la mano.',
+              error: 'Solo el siguiente dealer puede iniciar la mano.',
             };
           }
           return startNewHand(room);

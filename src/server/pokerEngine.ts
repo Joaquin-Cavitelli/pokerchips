@@ -1024,6 +1024,22 @@ export function getDealerPlayer(state: RoomState): Player | undefined {
   return state.players.find((p) => p.seatIndex === state.dealerSeatIndex);
 }
 
+export function getNextHandDealerPlayer(state: RoomState): Player | undefined {
+  const eligible = getSortedPlayers(state).filter(
+    (p) => !p.sittingOut && p.stack > 0
+  );
+  if (eligible.length === 0) return getDealerPlayer(state);
+  if (state.handNumber === 0) {
+    return (
+      eligible.find((p) => p.seatIndex === state.dealerSeatIndex) ?? eligible[0]
+    );
+  }
+  return (
+    findNextEligiblePlayer(eligible, state.dealerSeatIndex, () => true) ??
+    eligible[0]
+  );
+}
+
 export function canControlDealerActions(
   state: RoomState,
   playerId: string
@@ -1033,6 +1049,18 @@ export function canControlDealerActions(
   if (!dealer) return isHost;
   if (dealer.id === playerId) return true;
   if (isHost && (dealer.isLocalGuest || !dealer.connected)) return true;
+  return false;
+}
+
+export function canStartNextHand(
+  state: RoomState,
+  playerId: string
+): boolean {
+  const isHost = state.hostId === playerId;
+  const nextDealer = getNextHandDealerPlayer(state);
+  if (!nextDealer) return isHost;
+  if (nextDealer.id === playerId) return true;
+  if (isHost && (nextDealer.isLocalGuest || !nextDealer.connected)) return true;
   return false;
 }
 

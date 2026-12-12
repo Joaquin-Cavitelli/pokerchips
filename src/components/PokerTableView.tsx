@@ -11,7 +11,11 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import { type RefObject, useEffect, useRef, useState } from 'react';
 import type { Player, RoomState } from '../shared/pokerTypes';
-import { canControlDealerActions } from '../server/pokerEngine';
+import {
+  canControlDealerActions,
+  canStartNextHand,
+  getNextHandDealerPlayer,
+} from '../server/pokerEngine';
 import { soundFX } from '../utils/sound';
 import { JokerCommunityCards } from './JokerCommunityCards';
 import {
@@ -54,6 +58,7 @@ export function PokerTableView({
   onOpenInvite,
 }: PokerTableViewProps) {
   const canControlDealer = canControlDealerActions(room, yourPlayerId);
+  const canDealNextHand = canStartNextHand(room, yourPlayerId);
   const prevTurnRef = useRef<string | null>(null);
   const prevWinnerHandRef = useRef<number | null>(null);
 
@@ -121,6 +126,7 @@ export function PokerTableView({
   const activeTurnPlayer = sortedPlayers.find((p) => p.id === room.activeTurnPlayerId);
   const myPlayer = sortedPlayers.find((p) => p.id === yourPlayerId);
   const dealerPlayer = sortedPlayers.find((p) => p.seatIndex === room.dealerSeatIndex);
+  const nextDealerPlayer = getNextHandDealerPlayer(room);
 
   return (
     <div className="flex flex-col gap-2.5 sm:gap-3.5 w-full">
@@ -152,9 +158,11 @@ export function PokerTableView({
           ) : (
             <div className="min-w-0">
               <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate">
-                {room.handNumber > 0
-                  ? `Mano #${room.handNumber} · Repartidor: ${dealerPlayer?.name ?? '—'}`
-                  : 'Mesa lista para repartir'}
+                {room.stage === 'WAITING'
+                  ? room.handNumber > 0
+                    ? `Próx. dealer: ${nextDealerPlayer?.name ?? '—'}`
+                    : `Mesa lista · Dealer: ${nextDealerPlayer?.name ?? '—'}`
+                  : `Mano #${room.handNumber} · Repartidor: ${dealerPlayer?.name ?? '—'}`}
               </p>
               {myPlayer && (
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
@@ -381,11 +389,11 @@ export function PokerTableView({
             )}
           </AnimatePresence>
 
-          {/* WAITING: Deal New Hand (Dealer only) or Invite */}
+          {/* WAITING: Deal New Hand (Next Dealer only) or Invite */}
           {room.stage === 'WAITING' && (
             <div className="w-full max-w-sm flex flex-col sm:flex-row items-center justify-center gap-2.5">
               {eligibleToStartCount >= 2 ? (
-                canControlDealer ? (
+                canDealNextHand ? (
                   <button
                     type="button"
                     onClick={() => {
@@ -402,8 +410,8 @@ export function PokerTableView({
                 ) : (
                   <div className="w-full min-h-[48px] px-4 rounded-2xl bg-white/80 dark:bg-slate-900/75 border border-slate-200/80 dark:border-slate-800 flex items-center justify-center text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 text-center">
                     {room.handNumber === 0
-                      ? `Esperando a ${dealerPlayer?.name ?? 'el dealer'} (D) para iniciar la mano`
-                      : `Esperando a ${dealerPlayer?.name ?? 'el dealer'} (D) para la siguiente mano`}
+                      ? `Esperando a ${nextDealerPlayer?.name ?? 'el dealer'} (D) para iniciar la mano`
+                      : `Esperando a ${nextDealerPlayer?.name ?? 'el siguiente dealer'} (D) para la siguiente mano`}
                   </div>
                 )
               ) : (

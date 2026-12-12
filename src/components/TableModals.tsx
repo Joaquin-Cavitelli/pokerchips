@@ -15,6 +15,7 @@ import {
 import QRCode from 'qrcode';
 import { useEffect, useState } from 'react';
 import type { Player, RoomState, TableSettings } from '../shared/pokerTypes';
+import { getNextHandDealerPlayer } from '../server/pokerEngine';
 
 interface InviteModalProps {
   room: RoomState;
@@ -511,6 +512,10 @@ export function PlayersListModal({
   onOpenInvite,
 }: PlayersListModalProps) {
   const sortedPlayers = [...room.players].sort((a, b) => a.seatIndex - b.seatIndex);
+  const displayDealerSeatIndex =
+    room.stage === 'WAITING'
+      ? (getNextHandDealerPlayer(room)?.seatIndex ?? room.dealerSeatIndex)
+      : room.dealerSeatIndex;
 
   return (
     <div
@@ -547,7 +552,7 @@ export function PlayersListModal({
           {sortedPlayers.map((player) => {
             const isTurn = room.activeTurnPlayerId === player.id;
             const isMe = player.id === yourPlayerId;
-            const isDealer = room.dealerSeatIndex === player.seatIndex;
+            const isDealer = displayDealerSeatIndex === player.seatIndex;
             const isSB =
               room.smallBlindSeatIndex === player.seatIndex && room.stage !== 'WAITING';
             const isBB =
