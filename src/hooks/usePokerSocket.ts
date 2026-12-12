@@ -1,4 +1,6 @@
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { auth, authFetch, logOut, signInWithGoogle } from '../lib/firebase';
 import {
   advanceAllInStage,
   awardPots,
@@ -18,7 +20,12 @@ const PLAYER_ID_KEY = 'mesachip_player_id';
 const PLAYER_NAME_KEY = 'mesachip_player_name';
 const LAST_ROOM_KEY = 'mesachip_last_room';
 
-export type ConnectionStatus = 'connecting' | 'connected' | 'offline' | 'local';
+export type ConnectionStatus =
+  | 'auth_required'
+  | 'connecting'
+  | 'connected'
+  | 'offline'
+  | 'local';
 export type TransportMode = 'ws' | 'http' | 'local' | null;
 
 function getOrCreatePlayerId(): string {
@@ -73,6 +80,10 @@ async function probeServerHealth(httpBase: string): Promise<boolean> {
 
 export function usePokerSocket() {
   const [playerId] = useState<string>(() => getOrCreatePlayerId());
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authLoading, setAuthLoading] = useState(false);
+
   const [savedName, setSavedName] = useState<string>(
     () => localStorage.getItem(PLAYER_NAME_KEY) || ''
   );
@@ -90,6 +101,18 @@ export function usePokerSocket() {
   const pendingMessagesRef = useRef<ClientMessage[]>([]);
 
   const clearError = useCallback(() => setErrorMsg(null), []);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setAuthUser(user);
+      setAuthReady(true);
+      if (user?.displayName && !localStorage.getItem(PLAYER_NAME_KEY)) {
+        const first = user.displayName.split(' ')[0].slice(0, 20);
+        if (first) setSavedName(first);
+      }
+    });
+    return unsub;
+  }, []);
 
   const handleServerMessage = useCallback((data: ServerMessage) => {
     if (data.type === 'ROOM_STATE') {
@@ -121,14 +144,17 @@ export function usePokerSocket() {
     async (msg: ClientMessage) => {
       const { httpBase } = getEndpoints();
       try {
-        const res = await fetch(`${httpBase}/api/message`, {
+        const res = await authFetch(`${httpBase}/api/message`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ clientId: playerId, message: msg }),
         });
+        if (res.status === 401) {
+          setErrorMsg('Tu sesión expiró. Vuelve a iniciar sesión con Google.');
+          return;
+        }
         if (!res.ok) {
           if (res.status >= 500) {
-            setErrorMsg('Error en el servidor al procesar la acción.');
+            setErrorMsg('No se pudo procesar la acción. Intenta nuevamente.');
           }
           return;
         }
@@ -164,7 +190,7 @@ export function usePokerSocket() {
         return;
       }
 
-      if (msg.type === 'LEAVE_ROOM') {
+      if (msg.type === 'LEAVE_ROOM' || msg.type === 'CLOSE_ROOM') {
         localRoomRef.current = null;
         setRoomState(null);
         return;
@@ -277,6 +303,23 @@ export function usePokerSocket() {
     const isLocalMode = () => transportRef.current === 'local';
     if (isLocalMode()) return;
 
+    if (!authReady) {
+      setConnectionStatus('connecting');
+      return;
+    }
+
+    if (!authUser) {
+      let cancelled = false;
+      const { httpBase } = getEndpoints();
+      void probeServerHealth(httpBase).then((ok) => {
+        if (cancelled || isLocalMode()) return;
+        setConnectionStatus(ok ? 'auth_required' : 'offline');
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
     let unmounted = false;
     let wsReconnectTimer: number | null = null;
     let wsHandshakeTimer: number | null = null;
@@ -314,7 +357,7 @@ export function usePokerSocket() {
       }
     };
 
-    const startHttpFallback = () => {
+    const startHttpFallback = (idToken: string) => {
       if (unmounted || transportRef.current === 'http' || isLocalMode()) {
         return;
       }
@@ -322,10 +365,9 @@ export function usePokerSocket() {
       transportRef.current = 'http';
       setConnectionStatus('connected');
 
-      // Open Server-Sent Events stream for real-time updates
       if (typeof EventSource !== 'undefined') {
         const es = new EventSource(
-          `${httpBase}/api/events?clientId=${encodeURIComponent(playerId)}`
+          `${httpBase}/api/events?clientId=${encodeURIComponent(playerId)}&token=${encodeURIComponent(idToken)}`
         );
         sseRef.current = es;
         es.onmessage = (event) => {
@@ -338,13 +380,11 @@ export function usePokerSocket() {
         };
       }
 
-      // Flush queued messages via HTTP
       while (pendingMessagesRef.current.length > 0) {
         const queued = pendingMessagesRef.current.shift();
         if (queued) void postHttpMessage(queued);
       }
 
-      // Reconnect room if one was active
       const lastRoom = activeRoomRef.current;
       if (lastRoom) {
         void postHttpMessage({
@@ -354,13 +394,12 @@ export function usePokerSocket() {
         });
       }
 
-      // Safety polling if proxy buffers/blocks SSE while seated in a room
       pollInterval = window.setInterval(async () => {
         if (unmounted || transportRef.current !== 'http') return;
         const code = activeRoomRef.current;
         if (!code) return;
         try {
-          const res = await fetch(
+          const res = await authFetch(
             `${httpBase}/api/rooms/${encodeURIComponent(code)}/state?playerId=${encodeURIComponent(playerId)}`,
             { cache: 'no-store' }
           );
@@ -387,14 +426,29 @@ export function usePokerSocket() {
       }, 2200);
     };
 
-    const connect = () => {
+    const connect = async () => {
       if (unmounted || isLocalMode()) return;
       cleanupSockets();
       transportRef.current = null;
       setConnectionStatus('connecting');
 
+      let idToken: string;
+      try {
+        idToken = await authUser.getIdToken();
+      } catch {
+        if (!unmounted && !isLocalMode()) setConnectionStatus('auth_required');
+        return;
+      }
+      if (unmounted || isLocalMode()) return;
+
       const { httpBase, wsUrl } = getEndpoints();
       const healthPromise = probeServerHealth(httpBase);
+
+      // Sync authenticated user profile lazily on connect
+      void authFetch(`${httpBase}/api/auth/session`, { method: 'POST' }).catch(
+        () => {}
+      );
+
       let wsOpened = false;
       let fallbackTriggered = false;
 
@@ -419,7 +473,7 @@ export function usePokerSocket() {
         const healthOk = await healthPromise;
         if (unmounted || isLocalMode()) return;
         if (healthOk) {
-          startHttpFallback();
+          startHttpFallback(idToken);
         } else {
           transportRef.current = null;
           setConnectionStatus('offline');
@@ -428,14 +482,13 @@ export function usePokerSocket() {
 
       let ws: WebSocket;
       try {
-        ws = new WebSocket(wsUrl);
+        ws = new WebSocket(`${wsUrl}?token=${encodeURIComponent(idToken)}`);
       } catch {
         void handleWsUnavailable();
         return;
       }
       wsRef.current = ws;
 
-      // If WS stays stuck in CONNECTING (e.g. proxy drops upgrade silently), fall back after 2.4s
       wsHandshakeTimer = window.setTimeout(() => {
         if (!wsOpened && !unmounted) {
           void handleWsUnavailable();
@@ -481,15 +534,21 @@ export function usePokerSocket() {
         }
       };
 
-      ws.onclose = () => {
-        if (unmounted || transportRef.current === 'local') return;
+      ws.onclose = (ev) => {
+        if (unmounted || isLocalMode()) return;
+        if (ev.code === 4401) {
+          setConnectionStatus('auth_required');
+          return;
+        }
         if (!wsOpened) {
           void handleWsUnavailable();
           return;
         }
         transportRef.current = null;
         setConnectionStatus('connecting');
-        wsReconnectTimer = window.setTimeout(connect, 1500);
+        wsReconnectTimer = window.setTimeout(() => {
+          void connect();
+        }, 1500);
       };
 
       ws.onerror = () => {
@@ -507,20 +566,48 @@ export function usePokerSocket() {
       }, 20000);
     };
 
-    connect();
+    void connect();
 
     return () => {
       unmounted = true;
       cleanupSockets();
     };
-  }, [playerId, retryNonce, handleServerMessage, postHttpMessage]);
+  }, [
+    authReady,
+    authUser,
+    playerId,
+    retryNonce,
+    handleServerMessage,
+    postHttpMessage,
+  ]);
 
-  // Auto-dismiss error toast after 4 seconds
   useEffect(() => {
     if (!errorMsg) return;
     const t = window.setTimeout(() => setErrorMsg(null), 4000);
     return () => window.clearTimeout(t);
   }, [errorMsg]);
+
+  const handleSignIn = useCallback(async () => {
+    setAuthLoading(true);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      console.error('Google sign-in failed:', err);
+      setErrorMsg('No se pudo iniciar sesión con Google.');
+    } finally {
+      setAuthLoading(false);
+    }
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    activeRoomRef.current = null;
+    localStorage.removeItem(LAST_ROOM_KEY);
+    if (roomState) {
+      sendMessage({ type: 'LEAVE_ROOM' });
+    }
+    setRoomState(null);
+    await logOut();
+  }, [roomState, sendMessage]);
 
   const retryConnection = useCallback(() => {
     transportRef.current = null;
@@ -593,22 +680,33 @@ export function usePokerSocket() {
     sendMessage({ type: 'LEAVE_ROOM' });
   }, [sendMessage]);
 
+  const closeRoom = useCallback(() => {
+    activeRoomRef.current = null;
+    localStorage.removeItem(LAST_ROOM_KEY);
+    sendMessage({ type: 'CLOSE_ROOM' });
+  }, [sendMessage]);
+
   const connected =
     connectionStatus === 'connected' || connectionStatus === 'local';
 
   return {
     playerId,
+    authUser,
+    authLoading,
     savedName,
     roomState,
     connected,
     connectionStatus,
     errorMsg,
     clearError,
+    signIn: handleSignIn,
+    signOut: handleSignOut,
     retryConnection,
     enableLocalMode,
     createRoom,
     joinRoom,
     leaveRoom,
+    closeRoom,
     sendMessage,
   };
 }

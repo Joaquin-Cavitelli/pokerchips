@@ -326,6 +326,7 @@ interface SettingsPanelProps {
   onToggleSound: () => void;
   onUpdateSettings: (partial: Partial<TableSettings>) => void;
   onLeaveRoom: () => void;
+  onCloseRoom: () => void;
 }
 
 export function SettingsPanel({
@@ -337,6 +338,7 @@ export function SettingsPanel({
   onToggleSound,
   onUpdateSettings,
   onLeaveRoom,
+  onCloseRoom,
 }: SettingsPanelProps) {
   const isHost = room.hostId === yourPlayerId;
   const [sb, setSb] = useState(room.settings.smallBlind);
@@ -468,15 +470,27 @@ export function SettingsPanel({
         )}
       </form>
 
-      {/* Leave Room */}
-      <button
-        type="button"
-        onClick={onLeaveRoom}
-        className="w-full min-h-[48px] rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 font-semibold text-sm flex items-center justify-center gap-2"
-      >
-        <LogOut className="w-4 h-4" />
-        <span>Salir de la mesa</span>
-      </button>
+      {/* Leave or Close Room */}
+      <div className="flex flex-col gap-2">
+        {isHost && (
+          <button
+            type="button"
+            onClick={onCloseRoom}
+            className="w-full min-h-[48px] rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+          >
+            <Trash2 className="w-4 h-4" />
+            <span>Cerrar mesa</span>
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={onLeaveRoom}
+          className="w-full min-h-[48px] rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 font-semibold text-sm flex items-center justify-center gap-2"
+        >
+          <LogOut className="w-4 h-4" />
+          <span>Salir de la mesa</span>
+        </button>
+      </div>
     </div>
   );
 }

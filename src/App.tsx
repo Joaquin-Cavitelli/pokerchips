@@ -61,17 +61,22 @@ export default function App() {
 
   const {
     playerId,
+    authUser,
+    authLoading,
     savedName,
     roomState,
     connected,
     connectionStatus,
     errorMsg,
     clearError,
+    signIn,
+    signOut,
     retryConnection,
     enableLocalMode,
     createRoom,
     joinRoom,
     leaveRoom,
+    closeRoom,
     sendMessage,
   } = usePokerSocket();
 
@@ -545,8 +550,12 @@ export default function App() {
           <LobbyView
             initialRoomCode={initialMesaCode}
             initialName={savedName}
+            authUser={authUser}
+            authLoading={authLoading}
             connected={connected}
             connectionStatus={connectionStatus}
+            onSignIn={signIn}
+            onSignOut={signOut}
             onRetryConnection={retryConnection}
             onEnableLocalMode={enableLocalMode}
             onCreateRoom={createRoom}
@@ -663,6 +672,7 @@ export default function App() {
                     sendMessage({ type: 'UPDATE_SETTINGS', settings })
                   }
                   onLeaveRoom={leaveRoom}
+                  onCloseRoom={closeRoom}
                 />
               ) : (
                 <PlayerStatsView

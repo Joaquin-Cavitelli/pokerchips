@@ -112,6 +112,9 @@ export type ClientMessage =
       type: 'LEAVE_ROOM';
     }
   | {
+      type: 'CLOSE_ROOM';
+    }
+  | {
       type: 'START_HAND';
     }
   | {
