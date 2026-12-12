@@ -64,8 +64,11 @@ export default function App() {
     savedName,
     roomState,
     connected,
+    connectionStatus,
     errorMsg,
     clearError,
+    retryConnection,
+    enableLocalMode,
     createRoom,
     joinRoom,
     leaveRoom,
@@ -543,6 +546,9 @@ export default function App() {
             initialRoomCode={initialMesaCode}
             initialName={savedName}
             connected={connected}
+            connectionStatus={connectionStatus}
+            onRetryConnection={retryConnection}
+            onEnableLocalMode={enableLocalMode}
             onCreateRoom={createRoom}
             onJoinRoom={joinRoom}
           />

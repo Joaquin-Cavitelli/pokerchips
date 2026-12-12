@@ -1,10 +1,22 @@
-import { ArrowRight, Layers, Plus, Users } from 'lucide-react';
+import {
+  ArrowRight,
+  Layers,
+  Plus,
+  RefreshCw,
+  Smartphone,
+  Users,
+  WifiOff,
+} from 'lucide-react';
 import { useEffect, useState } from 'react';
+import type { ConnectionStatus } from '../hooks/usePokerSocket';
 
 interface LobbyViewProps {
   initialRoomCode?: string;
   initialName?: string;
   connected: boolean;
+  connectionStatus: ConnectionStatus;
+  onRetryConnection: () => void;
+  onEnableLocalMode: () => void;
   onCreateRoom: (
     playerName: string,
     settings: { smallBlind: number; bigBlind: number; ante: number; startingStack: number }
@@ -25,6 +37,9 @@ export function LobbyView({
   initialRoomCode = '',
   initialName = '',
   connected,
+  connectionStatus,
+  onRetryConnection,
+  onEnableLocalMode,
   onCreateRoom,
   onJoinRoom,
 }: LobbyViewProps) {
@@ -40,6 +55,12 @@ export function LobbyView({
       setMode('join');
     }
   }, [initialRoomCode]);
+
+  useEffect(() => {
+    if (connectionStatus === 'local' && mode === 'join') {
+      setMode('create');
+    }
+  }, [connectionStatus, mode]);
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -57,6 +78,9 @@ export function LobbyView({
     if (!roomCode.trim()) return;
     onJoinRoom(roomCode.trim(), playerName.trim() || 'Jugador');
   };
+
+  const buttonIdleLabel =
+    connectionStatus === 'offline' ? 'Sin servidor' : 'Conectando...';
 
   return (
     <div className="w-full max-w-5xl mx-auto px-4 py-6 sm:py-12 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
@@ -109,6 +133,54 @@ export function LobbyView({
       {/* Right Interactive Card */}
       <div className="lg:col-span-6">
         <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-7 shadow-sm flex flex-col gap-5">
+          {/* Offline / Local mode helper banner */}
+          {connectionStatus === 'offline' && (
+            <div className="rounded-2xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 p-3.5 flex flex-col gap-2.5">
+              <div className="flex items-start gap-2.5">
+                <WifiOff className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div className="text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+                  <p className="font-semibold">No se detectó el servidor de mesas</p>
+                  <p className="text-amber-800/90 dark:text-amber-300/90 mt-0.5">
+                    Para jugar entre varios celulares, el hosting debe iniciar Node (<span className="font-mono-num font-semibold">npm start</span>), no solo archivos estáticos.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onRetryConnection}
+                  className="min-h-[36px] px-3 rounded-xl bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 text-xs font-semibold text-amber-900 dark:text-amber-100 flex items-center gap-1.5 hover:bg-amber-100/60 dark:hover:bg-slate-700 transition-colors"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Reintentar
+                </button>
+                <button
+                  type="button"
+                  onClick={onEnableLocalMode}
+                  className="min-h-[36px] px-3 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-semibold flex items-center gap-1.5 hover:opacity-90 transition-opacity"
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  Modo local (1 celular)
+                </button>
+              </div>
+            </div>
+          )}
+
+          {connectionStatus === 'local' && (
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+              <span className="text-slate-700 dark:text-slate-300 font-medium">
+                Modo local activo · Todos juegan desde este dispositivo
+              </span>
+              <button
+                type="button"
+                onClick={onRetryConnection}
+                className="text-emerald-700 dark:text-emerald-400 font-semibold hover:underline shrink-0"
+              >
+                Reconectar
+              </button>
+            </div>
+          )}
+
           {/* Segmented Mode Switch */}
           <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800/80">
             <button
@@ -124,8 +196,9 @@ export function LobbyView({
             </button>
             <button
               type="button"
+              disabled={connectionStatus === 'local'}
               onClick={() => setMode('join')}
-              className={`min-h-[42px] rounded-xl text-xs sm:text-sm font-semibold transition-all whitespace-nowrap ${
+              className={`min-h-[42px] rounded-xl text-xs sm:text-sm font-semibold transition-all whitespace-nowrap disabled:opacity-40 ${
                 mode === 'join'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -205,7 +278,7 @@ export function LobbyView({
                 className="mt-1 w-full min-h-[50px] rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-md shadow-emerald-600/15 active:scale-[0.98] transition-all"
               >
                 <Plus className="w-4 h-4" />
-                <span>{connected ? 'Abrir nueva mesa' : 'Conectando...'}</span>
+                <span>{connected ? 'Abrir nueva mesa' : buttonIdleLabel}</span>
               </button>
             </form>
           ) : (
@@ -251,7 +324,7 @@ export function LobbyView({
                 disabled={!connected || !roomCode.trim()}
                 className="mt-1 w-full min-h-[50px] rounded-2xl bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-white disabled:opacity-40 text-white dark:text-slate-900 font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
               >
-                <span>{connected ? 'Entrar a la mesa' : 'Conectando...'}</span>
+                <span>{connected ? 'Entrar a la mesa' : buttonIdleLabel}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
             </form>
