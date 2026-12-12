@@ -1,0 +1,6 @@
+{
+  "name": "MesaChip — Fichas de Póker",
+  "description": "Simulador digital sincronizado de fichas y pozo en tiempo real para jugar póker con cartas físicas desde el celular.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
