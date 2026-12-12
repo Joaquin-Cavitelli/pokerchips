@@ -61,16 +61,12 @@ export default function App() {
 
   const {
     playerId,
-    authUser,
-    authLoading,
     savedName,
     roomState,
     connected,
     connectionStatus,
     errorMsg,
     clearError,
-    signIn,
-    signOut,
     retryConnection,
     enableLocalMode,
     createRoom,
@@ -550,12 +546,8 @@ export default function App() {
           <LobbyView
             initialRoomCode={initialMesaCode}
             initialName={savedName}
-            authUser={authUser}
-            authLoading={authLoading}
             connected={connected}
             connectionStatus={connectionStatus}
-            onSignIn={signIn}
-            onSignOut={signOut}
             onRetryConnection={retryConnection}
             onEnableLocalMode={enableLocalMode}
             onCreateRoom={createRoom}

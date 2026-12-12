@@ -1,6 +1,13 @@
-import { onAuthStateChanged, type User } from 'firebase/auth';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { auth, authFetch, logOut, signInWithGoogle } from '../lib/firebase';
+import {
+  closeFirestoreRoom,
+  createFirestoreRoom,
+  leaveFirestoreRoom,
+  mutateFirestoreRoom,
+  reconnectFirestoreRoom,
+  RoomBusinessError,
+  subscribeFirestoreRoom,
+} from '../lib/firestorePoker';
 import {
   advanceAllInStage,
   awardPots,
@@ -14,19 +21,13 @@ import {
   undoLastAction,
   updateSettings,
 } from '../server/pokerEngine';
-import type { ClientMessage, RoomState, ServerMessage } from '../shared/pokerTypes';
+import type { ClientMessage, RoomState } from '../shared/pokerTypes';
 
 const PLAYER_ID_KEY = 'mesachip_player_id';
 const PLAYER_NAME_KEY = 'mesachip_player_name';
 const LAST_ROOM_KEY = 'mesachip_last_room';
 
-export type ConnectionStatus =
-  | 'auth_required'
-  | 'connecting'
-  | 'connected'
-  | 'offline'
-  | 'local';
-export type TransportMode = 'ws' | 'http' | 'local' | null;
+export type ConnectionStatus = 'connecting' | 'connected' | 'offline' | 'local';
 
 function getOrCreatePlayerId(): string {
   const existing = localStorage.getItem(PLAYER_ID_KEY);
@@ -36,142 +37,93 @@ function getOrCreatePlayerId(): string {
   return created;
 }
 
-function getEndpoints(): { httpBase: string; wsUrl: string } {
-  const envUrl =
-    (import.meta as unknown as { env?: Record<string, string | undefined> }).env
-      ?.VITE_SERVER_URL?.trim()
-      .replace(/\/+$/, '') || '';
-
-  if (envUrl) {
-    const parsed = new URL(envUrl);
-    const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
-    return {
-      httpBase: envUrl,
-      wsUrl: `${wsProto}//${parsed.host}/ws`,
-    };
-  }
-
-  const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return {
-    httpBase: '',
-    wsUrl: `${wsProto}//${window.location.host}/ws`,
-  };
-}
-
-async function probeServerHealth(httpBase: string): Promise<boolean> {
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 3200);
-  try {
-    const res = await fetch(`${httpBase}/api/health`, {
-      cache: 'no-store',
-      signal: controller.signal,
-    });
-    if (!res.ok) return false;
-    const ct = res.headers.get('content-type') || '';
-    if (!ct.includes('application/json')) return false;
-    const data = (await res.json()) as { ok?: boolean };
-    return Boolean(data?.ok);
-  } catch {
-    return false;
-  } finally {
-    window.clearTimeout(timeout);
-  }
-}
-
 export function usePokerSocket() {
   const [playerId] = useState<string>(() => getOrCreatePlayerId());
-  const [authUser, setAuthUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [authLoading, setAuthLoading] = useState(false);
-
   const [savedName, setSavedName] = useState<string>(
     () => localStorage.getItem(PLAYER_NAME_KEY) || ''
   );
   const [roomState, setRoomState] = useState<RoomState | null>(null);
+  const [activeRoomCode, setActiveRoomCode] = useState<string | null>(
+    () => localStorage.getItem(LAST_ROOM_KEY)
+  );
   const [connectionStatus, setConnectionStatus] =
-    useState<ConnectionStatus>('connecting');
+    useState<ConnectionStatus>('connected');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [retryNonce, setRetryNonce] = useState(0);
 
-  const transportRef = useRef<TransportMode>(null);
-  const wsRef = useRef<WebSocket | null>(null);
-  const sseRef = useRef<EventSource | null>(null);
   const localRoomRef = useRef<InternalRoom | null>(null);
-  const activeRoomRef = useRef<string | null>(localStorage.getItem(LAST_ROOM_KEY));
-  const pendingMessagesRef = useRef<ClientMessage[]>([]);
 
   const clearError = useCallback(() => setErrorMsg(null), []);
 
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setAuthUser(user);
-      setAuthReady(true);
-      if (user?.displayName && !localStorage.getItem(PLAYER_NAME_KEY)) {
-        const first = user.displayName.split(' ')[0].slice(0, 20);
-        if (first) setSavedName(first);
+  const syncUrlRoomParam = useCallback((code: string | null) => {
+    const url = new URL(window.location.href);
+    if (code) {
+      localStorage.setItem(LAST_ROOM_KEY, code);
+      if (url.searchParams.get('mesa') !== code) {
+        url.searchParams.set('mesa', code);
+        window.history.replaceState({}, '', url.toString());
       }
-    });
-    return unsub;
-  }, []);
-
-  const handleServerMessage = useCallback((data: ServerMessage) => {
-    if (data.type === 'ROOM_STATE') {
-      setRoomState(data.state);
-      activeRoomRef.current = data.state.code;
-      if (transportRef.current !== 'local') {
-        localStorage.setItem(LAST_ROOM_KEY, data.state.code);
-        const url = new URL(window.location.href);
-        if (url.searchParams.get('mesa') !== data.state.code) {
-          url.searchParams.set('mesa', data.state.code);
-          window.history.replaceState({}, '', url.toString());
-        }
-      }
-    } else if (data.type === 'ROOM_LEFT') {
-      setRoomState(null);
-      activeRoomRef.current = null;
+    } else {
       localStorage.removeItem(LAST_ROOM_KEY);
-      const url = new URL(window.location.href);
       if (url.searchParams.has('mesa')) {
         url.searchParams.delete('mesa');
         window.history.replaceState({}, '', url.toString());
       }
-    } else if (data.type === 'ERROR') {
-      setErrorMsg(data.message);
     }
   }, []);
 
-  const postHttpMessage = useCallback(
-    async (msg: ClientMessage) => {
-      const { httpBase } = getEndpoints();
-      try {
-        const res = await authFetch(`${httpBase}/api/message`, {
-          method: 'POST',
-          body: JSON.stringify({ clientId: playerId, message: msg }),
-        });
-        if (res.status === 401) {
-          setErrorMsg('Tu sesión expiró. Vuelve a iniciar sesión con Google.');
+  // Reconnect into last room on mount if present in localStorage
+  useEffect(() => {
+    if (connectionStatus === 'local') return;
+    const savedRoom = localStorage.getItem(LAST_ROOM_KEY);
+    if (!savedRoom) return;
+
+    let cancelled = false;
+    void reconnectFirestoreRoom(savedRoom, playerId)
+      .then((state) => {
+        if (cancelled) return;
+        if (!state) {
+          setActiveRoomCode(null);
+          setRoomState(null);
+          syncUrlRoomParam(null);
+        } else {
+          setRoomState(state);
+          setActiveRoomCode(state.code);
+        }
+      })
+      .catch(() => {
+        // subscription below handles transient issues
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [playerId, connectionStatus, syncUrlRoomParam]);
+
+  // Live Firestore onSnapshot listener for active room
+  useEffect(() => {
+    if (connectionStatus === 'local' || !activeRoomCode) return;
+
+    const unsubscribe = subscribeFirestoreRoom(
+      activeRoomCode,
+      (nextRoom) => {
+        if (!nextRoom) {
+          // Room was closed / deleted from Firestore
+          setRoomState(null);
+          setActiveRoomCode(null);
+          syncUrlRoomParam(null);
           return;
         }
-        if (!res.ok) {
-          if (res.status >= 500) {
-            setErrorMsg('No se pudo procesar la acción. Intenta nuevamente.');
-          }
-          return;
-        }
-        const data = (await res.json()) as {
-          ok?: boolean;
-          messages?: ServerMessage[];
-        };
-        if (Array.isArray(data.messages)) {
-          data.messages.forEach(handleServerMessage);
-        }
-      } catch {
-        setConnectionStatus('offline');
-        transportRef.current = null;
+        setRoomState(nextRoom);
+        syncUrlRoomParam(nextRoom.code);
+      },
+      (err) => {
+        console.error('Firestore room subscription error:', err);
+        setErrorMsg('No se pudo sincronizar la mesa en tiempo real.');
       }
-    },
-    [playerId, handleServerMessage]
-  );
+    );
+
+    return unsubscribe;
+  }, [activeRoomCode, connectionStatus, syncUrlRoomParam]);
 
   const processLocalMessage = useCallback(
     (msg: ClientMessage) => {
@@ -281,305 +233,147 @@ export function usePokerSocket() {
 
   const sendMessage = useCallback(
     (msg: ClientMessage) => {
-      if (transportRef.current === 'local') {
+      if (connectionStatus === 'local') {
         processLocalMessage(msg);
         return;
       }
-      if (transportRef.current === 'http') {
-        void postHttpMessage(msg);
+
+      const code = activeRoomCode || roomState?.code;
+      if (!code) return;
+
+      const handleError = (err: unknown) => {
+        if (err instanceof RoomBusinessError) {
+          setErrorMsg(err.message);
+        } else {
+          console.error('Firestore action error:', err);
+          setErrorMsg('No se pudo actualizar la mesa. Intenta nuevamente.');
+        }
+      };
+
+      if (msg.type === 'LEAVE_ROOM') {
+        setActiveRoomCode(null);
+        setRoomState(null);
+        syncUrlRoomParam(null);
+        void leaveFirestoreRoom(code, playerId).catch(handleError);
         return;
       }
-      const ws = wsRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify(msg));
-      } else {
-        pendingMessagesRef.current.push(msg);
+
+      if (msg.type === 'CLOSE_ROOM') {
+        void closeFirestoreRoom(code, playerId)
+          .then(() => {
+            setActiveRoomCode(null);
+            setRoomState(null);
+            syncUrlRoomParam(null);
+          })
+          .catch(handleError);
+        return;
       }
+
+      void mutateFirestoreRoom(code, (room) => {
+        const isHost = room.state.hostId === playerId;
+
+        if (msg.type === 'START_HAND') {
+          return startNewHand(room);
+        }
+        if (msg.type === 'PLAYER_ACTION') {
+          const targetId = msg.targetPlayerId ?? playerId;
+          const targetPlayer = room.state.players.find((p) => p.id === targetId);
+          if (!targetPlayer) {
+            return { ok: false, error: 'Jugador no encontrado.' };
+          }
+          const canControl =
+            targetId === playerId ||
+            (isHost && (targetPlayer.isLocalGuest || !targetPlayer.connected));
+          if (!canControl) {
+            return { ok: false, error: 'Solo puedes actuar en tu turno.' };
+          }
+          return handlePlayerAction(room, targetId, msg.action, msg.amount);
+        }
+        if (msg.type === 'ADVANCE_ALLIN_STAGE') {
+          return advanceAllInStage(room);
+        }
+        if (msg.type === 'AWARD_POTS') {
+          return awardPots(room, msg.potWinners);
+        }
+        if (msg.type === 'UNDO_ACTION') {
+          return undoLastAction(room);
+        }
+        if (msg.type === 'REBUY_PLAYER') {
+          if (!isHost && msg.targetPlayerId !== playerId) {
+            return {
+              ok: false,
+              error: 'Solo el anfitrión o el jugador pueden recomprar.',
+            };
+          }
+          return rebuyPlayer(room, msg.targetPlayerId, msg.amount);
+        }
+        if (msg.type === 'ADD_LOCAL_GUEST') {
+          if (!isHost) {
+            return {
+              ok: false,
+              error: 'Solo el anfitrión puede agregar invitados presenciales.',
+            };
+          }
+          const guestId = `guest_${Date.now().toString(36)}_${Math.random()
+            .toString(36)
+            .slice(2, 6)}`;
+          return joinOrReconnectPlayer(room, guestId, msg.guestName, true);
+        }
+        if (msg.type === 'REMOVE_PLAYER') {
+          if (!isHost) {
+            return { ok: false, error: 'Solo el anfitrión puede quitar jugadores.' };
+          }
+          if (room.state.stage !== 'WAITING') {
+            return {
+              ok: false,
+              error: 'Espera a terminar la mano para quitar un jugador.',
+            };
+          }
+          if (msg.targetPlayerId === room.state.hostId) {
+            return {
+              ok: false,
+              error: 'El anfitrión no puede eliminarse a sí mismo.',
+            };
+          }
+          room.state.players = room.state.players.filter(
+            (p) => p.id !== msg.targetPlayerId
+          );
+          return { ok: true };
+        }
+        if (msg.type === 'TOGGLE_SIT_OUT') {
+          const targetId = msg.targetPlayerId ?? playerId;
+          if (targetId !== playerId && !isHost) {
+            return { ok: false, error: 'Sin permisos para cambiar estado.' };
+          }
+          const player = room.state.players.find((p) => p.id === targetId);
+          if (player) player.sittingOut = !player.sittingOut;
+          return { ok: true };
+        }
+        if (msg.type === 'UPDATE_SETTINGS') {
+          if (!isHost) {
+            return {
+              ok: false,
+              error: 'Solo el anfitrión puede ajustar las ciegas.',
+            };
+          }
+          return updateSettings(room, msg.settings);
+        }
+        return { ok: true };
+      })
+        .then((nextState) => {
+          setRoomState(nextState);
+        })
+        .catch(handleError);
     },
-    [processLocalMessage, postHttpMessage]
+    [
+      connectionStatus,
+      activeRoomCode,
+      roomState?.code,
+      playerId,
+      processLocalMessage,
+      syncUrlRoomParam,
+    ]
   );
-
-  useEffect(() => {
-    const isLocalMode = () => transportRef.current === 'local';
-    if (isLocalMode()) return;
-
-    if (!authReady) {
-      setConnectionStatus('connecting');
-      return;
-    }
-
-    if (!authUser) {
-      let cancelled = false;
-      const { httpBase } = getEndpoints();
-      void probeServerHealth(httpBase).then((ok) => {
-        if (cancelled || isLocalMode()) return;
-        setConnectionStatus(ok ? 'auth_required' : 'offline');
-      });
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    let unmounted = false;
-    let wsReconnectTimer: number | null = null;
-    let wsHandshakeTimer: number | null = null;
-    let pingInterval: number | null = null;
-    let pollInterval: number | null = null;
-
-    const cleanupSockets = () => {
-      if (wsHandshakeTimer) {
-        window.clearTimeout(wsHandshakeTimer);
-        wsHandshakeTimer = null;
-      }
-      if (wsReconnectTimer) {
-        window.clearTimeout(wsReconnectTimer);
-        wsReconnectTimer = null;
-      }
-      if (pingInterval) {
-        window.clearInterval(pingInterval);
-        pingInterval = null;
-      }
-      if (pollInterval) {
-        window.clearInterval(pollInterval);
-        pollInterval = null;
-      }
-      if (wsRef.current) {
-        wsRef.current.onopen = null;
-        wsRef.current.onmessage = null;
-        wsRef.current.onclose = null;
-        wsRef.current.onerror = null;
-        wsRef.current.close();
-        wsRef.current = null;
-      }
-      if (sseRef.current) {
-        sseRef.current.close();
-        sseRef.current = null;
-      }
-    };
-
-    const startHttpFallback = (idToken: string) => {
-      if (unmounted || transportRef.current === 'http' || isLocalMode()) {
-        return;
-      }
-      const { httpBase } = getEndpoints();
-      transportRef.current = 'http';
-      setConnectionStatus('connected');
-
-      if (typeof EventSource !== 'undefined') {
-        const es = new EventSource(
-          `${httpBase}/api/events?clientId=${encodeURIComponent(playerId)}&token=${encodeURIComponent(idToken)}`
-        );
-        sseRef.current = es;
-        es.onmessage = (event) => {
-          try {
-            const data = JSON.parse(event.data as string) as ServerMessage;
-            handleServerMessage(data);
-          } catch {
-            // ignore
-          }
-        };
-      }
-
-      while (pendingMessagesRef.current.length > 0) {
-        const queued = pendingMessagesRef.current.shift();
-        if (queued) void postHttpMessage(queued);
-      }
-
-      const lastRoom = activeRoomRef.current;
-      if (lastRoom) {
-        void postHttpMessage({
-          type: 'RECONNECT_ROOM',
-          roomCode: lastRoom,
-          playerId,
-        });
-      }
-
-      pollInterval = window.setInterval(async () => {
-        if (unmounted || transportRef.current !== 'http') return;
-        const code = activeRoomRef.current;
-        if (!code) return;
-        try {
-          const res = await authFetch(
-            `${httpBase}/api/rooms/${encodeURIComponent(code)}/state?playerId=${encodeURIComponent(playerId)}`,
-            { cache: 'no-store' }
-          );
-          if (res.status === 404) {
-            handleServerMessage({ type: 'ROOM_LEFT' });
-            return;
-          }
-          if (!res.ok) return;
-          const data = (await res.json()) as {
-            ok?: boolean;
-            state?: RoomState;
-            yourPlayerId?: string;
-          };
-          if (data.ok && data.state) {
-            handleServerMessage({
-              type: 'ROOM_STATE',
-              state: data.state,
-              yourPlayerId: data.yourPlayerId || playerId,
-            });
-          }
-        } catch {
-          // ignore transient poll hiccup
-        }
-      }, 2200);
-    };
-
-    const connect = async () => {
-      if (unmounted || isLocalMode()) return;
-      cleanupSockets();
-      transportRef.current = null;
-      setConnectionStatus('connecting');
-
-      let idToken: string;
-      try {
-        idToken = await authUser.getIdToken();
-      } catch {
-        if (!unmounted && !isLocalMode()) setConnectionStatus('auth_required');
-        return;
-      }
-      if (unmounted || isLocalMode()) return;
-
-      const { httpBase, wsUrl } = getEndpoints();
-      const healthPromise = probeServerHealth(httpBase);
-
-      // Sync authenticated user profile lazily on connect
-      void authFetch(`${httpBase}/api/auth/session`, { method: 'POST' }).catch(
-        () => {}
-      );
-
-      let wsOpened = false;
-      let fallbackTriggered = false;
-
-      const handleWsUnavailable = async () => {
-        if (unmounted || wsOpened || fallbackTriggered || isLocalMode()) {
-          return;
-        }
-        fallbackTriggered = true;
-        if (wsHandshakeTimer) {
-          window.clearTimeout(wsHandshakeTimer);
-          wsHandshakeTimer = null;
-        }
-        if (wsRef.current) {
-          wsRef.current.onopen = null;
-          wsRef.current.onmessage = null;
-          wsRef.current.onclose = null;
-          wsRef.current.onerror = null;
-          wsRef.current.close();
-          wsRef.current = null;
-        }
-
-        const healthOk = await healthPromise;
-        if (unmounted || isLocalMode()) return;
-        if (healthOk) {
-          startHttpFallback(idToken);
-        } else {
-          transportRef.current = null;
-          setConnectionStatus('offline');
-        }
-      };
-
-      let ws: WebSocket;
-      try {
-        ws = new WebSocket(`${wsUrl}?token=${encodeURIComponent(idToken)}`);
-      } catch {
-        void handleWsUnavailable();
-        return;
-      }
-      wsRef.current = ws;
-
-      wsHandshakeTimer = window.setTimeout(() => {
-        if (!wsOpened && !unmounted) {
-          void handleWsUnavailable();
-        }
-      }, 2400);
-
-      ws.onopen = () => {
-        if (unmounted || fallbackTriggered) {
-          ws.close();
-          return;
-        }
-        wsOpened = true;
-        if (wsHandshakeTimer) {
-          window.clearTimeout(wsHandshakeTimer);
-          wsHandshakeTimer = null;
-        }
-        transportRef.current = 'ws';
-        setConnectionStatus('connected');
-
-        while (pendingMessagesRef.current.length > 0) {
-          const queued = pendingMessagesRef.current.shift();
-          if (queued) ws.send(JSON.stringify(queued));
-        }
-
-        const lastRoom = activeRoomRef.current;
-        if (lastRoom) {
-          ws.send(
-            JSON.stringify({
-              type: 'RECONNECT_ROOM',
-              roomCode: lastRoom,
-              playerId,
-            } satisfies ClientMessage)
-          );
-        }
-      };
-
-      ws.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data as string) as ServerMessage;
-          handleServerMessage(data);
-        } catch {
-          // ignore malformed messages
-        }
-      };
-
-      ws.onclose = (ev) => {
-        if (unmounted || isLocalMode()) return;
-        if (ev.code === 4401) {
-          setConnectionStatus('auth_required');
-          return;
-        }
-        if (!wsOpened) {
-          void handleWsUnavailable();
-          return;
-        }
-        transportRef.current = null;
-        setConnectionStatus('connecting');
-        wsReconnectTimer = window.setTimeout(() => {
-          void connect();
-        }, 1500);
-      };
-
-      ws.onerror = () => {
-        if (!wsOpened) {
-          void handleWsUnavailable();
-        } else {
-          ws.close();
-        }
-      };
-
-      pingInterval = window.setInterval(() => {
-        if (wsRef.current?.readyState === WebSocket.OPEN) {
-          wsRef.current.send(JSON.stringify({ type: 'PING' }));
-        }
-      }, 20000);
-    };
-
-    void connect();
-
-    return () => {
-      unmounted = true;
-      cleanupSockets();
-    };
-  }, [
-    authReady,
-    authUser,
-    playerId,
-    retryNonce,
-    handleServerMessage,
-    postHttpMessage,
-  ]);
 
   useEffect(() => {
     if (!errorMsg) return;
@@ -587,50 +381,12 @@ export function usePokerSocket() {
     return () => window.clearTimeout(t);
   }, [errorMsg]);
 
-  const handleSignIn = useCallback(async () => {
-    setAuthLoading(true);
-    try {
-      await signInWithGoogle();
-    } catch (err) {
-      console.error('Google sign-in failed:', err);
-      setErrorMsg('No se pudo iniciar sesión con Google.');
-    } finally {
-      setAuthLoading(false);
-    }
-  }, []);
-
-  const handleSignOut = useCallback(async () => {
-    activeRoomRef.current = null;
-    localStorage.removeItem(LAST_ROOM_KEY);
-    if (roomState) {
-      sendMessage({ type: 'LEAVE_ROOM' });
-    }
-    setRoomState(null);
-    await logOut();
-  }, [roomState, sendMessage]);
-
   const retryConnection = useCallback(() => {
-    transportRef.current = null;
     localRoomRef.current = null;
-    setConnectionStatus('connecting');
-    setRetryNonce((n) => n + 1);
+    setConnectionStatus('connected');
   }, []);
 
   const enableLocalMode = useCallback(() => {
-    if (wsRef.current) {
-      wsRef.current.onopen = null;
-      wsRef.current.onmessage = null;
-      wsRef.current.onclose = null;
-      wsRef.current.onerror = null;
-      wsRef.current.close();
-      wsRef.current = null;
-    }
-    if (sseRef.current) {
-      sseRef.current.close();
-      sseRef.current = null;
-    }
-    pendingMessagesRef.current = [];
-    transportRef.current = 'local';
     setConnectionStatus('local');
   }, []);
 
@@ -647,60 +403,88 @@ export function usePokerSocket() {
       const clean = playerName.trim() || 'Anfitrión';
       localStorage.setItem(PLAYER_NAME_KEY, clean);
       setSavedName(clean);
-      activeRoomRef.current = null;
-      sendMessage({
-        type: 'CREATE_ROOM',
-        playerName: clean,
-        playerId,
-        settings,
-      });
+
+      if (connectionStatus === 'local') {
+        processLocalMessage({
+          type: 'CREATE_ROOM',
+          playerName: clean,
+          playerId,
+          settings,
+        });
+        return;
+      }
+
+      void createFirestoreRoom(playerId, clean, settings)
+        .then((created) => {
+          setRoomState(created);
+          setActiveRoomCode(created.code);
+          syncUrlRoomParam(created.code);
+        })
+        .catch((err) => {
+          if (err instanceof RoomBusinessError) {
+            setErrorMsg(err.message);
+          } else {
+            console.error('Failed to create Firestore room:', err);
+            setErrorMsg('No se pudo abrir la mesa. Intenta nuevamente.');
+          }
+        });
     },
-    [playerId, sendMessage]
+    [playerId, connectionStatus, processLocalMessage, syncUrlRoomParam]
   );
 
   const joinRoom = useCallback(
     (roomCode: string, playerName: string) => {
       const clean = playerName.trim() || 'Jugador';
+      const cleanCode = roomCode.toUpperCase().trim();
       localStorage.setItem(PLAYER_NAME_KEY, clean);
       setSavedName(clean);
-      activeRoomRef.current = null;
-      sendMessage({
-        type: 'JOIN_ROOM',
-        roomCode: roomCode.toUpperCase().trim(),
-        playerName: clean,
-        playerId,
-      });
+
+      if (connectionStatus === 'local') {
+        processLocalMessage({
+          type: 'JOIN_ROOM',
+          roomCode: cleanCode,
+          playerName: clean,
+          playerId,
+        });
+        return;
+      }
+
+      void mutateFirestoreRoom(cleanCode, (room) =>
+        joinOrReconnectPlayer(room, playerId, clean, false)
+      )
+        .then((joined) => {
+          setRoomState(joined);
+          setActiveRoomCode(joined.code);
+          syncUrlRoomParam(joined.code);
+        })
+        .catch((err) => {
+          if (err instanceof RoomBusinessError) {
+            setErrorMsg(err.message);
+          } else {
+            console.error('Failed to join Firestore room:', err);
+            setErrorMsg(`No se pudo entrar a la mesa "${cleanCode}".`);
+          }
+        });
     },
-    [playerId, sendMessage]
+    [playerId, connectionStatus, processLocalMessage, syncUrlRoomParam]
   );
 
   const leaveRoom = useCallback(() => {
-    activeRoomRef.current = null;
-    localStorage.removeItem(LAST_ROOM_KEY);
     sendMessage({ type: 'LEAVE_ROOM' });
   }, [sendMessage]);
 
   const closeRoom = useCallback(() => {
-    activeRoomRef.current = null;
-    localStorage.removeItem(LAST_ROOM_KEY);
     sendMessage({ type: 'CLOSE_ROOM' });
   }, [sendMessage]);
 
-  const connected =
-    connectionStatus === 'connected' || connectionStatus === 'local';
-
   return {
     playerId,
-    authUser,
-    authLoading,
     savedName,
     roomState,
-    connected,
+    connected: connectionStatus === 'connected' || connectionStatus === 'local',
     connectionStatus,
     errorMsg,
     clearError,
-    signIn: handleSignIn,
-    signOut: handleSignOut,
     retryConnection,
     enableLocalMode,
     createRoom,

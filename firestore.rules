@@ -1,0 +1,109 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidRoomCode(roomCode) {
+      return roomCode is string
+        && roomCode.size() >= 4
+        && roomCode.size() <= 8
+        && roomCode.matches('^[A-Z0-9]+$');
+    }
+
+    function isValidSettings(s) {
+      return s is map
+        && s.keys().hasAll(['smallBlind', 'bigBlind', 'ante', 'startingStack', 'chipValues'])
+        && s.keys().hasOnly(['smallBlind', 'bigBlind', 'ante', 'startingStack', 'chipValues'])
+        && s.smallBlind is int && s.smallBlind > 0 && s.smallBlind <= 1000000
+        && s.bigBlind is int && s.bigBlind >= s.smallBlind && s.bigBlind <= 2000000
+        && s.ante is int && s.ante >= 0 && s.ante <= 1000000
+        && s.startingStack is int && s.startingStack > 0 && s.startingStack <= 100000000
+        && s.chipValues is list && s.chipValues.size() >= 1 && s.chipValues.size() <= 8
+        && s.chipValues[0] is int && s.chipValues[0] > 0;
+    }
+
+    function isValidPokerRoom(data) {
+      return data.keys().hasAll([
+          'code', 'hostId', 'stage', 'handNumber', 'players',
+          'dealerSeatIndex', 'smallBlindSeatIndex', 'bigBlindSeatIndex',
+          'activeTurnPlayerId', 'pot', 'sidePots', 'currentBet',
+          'minRaiseDelta', 'allInRunoutPending', 'settings', 'history',
+          'lastWinnerBanner', 'canUndo', 'undoStack', 'vpipTracked',
+          'pfrTracked', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'hostId', 'stage', 'handNumber', 'players',
+          'dealerSeatIndex', 'smallBlindSeatIndex', 'bigBlindSeatIndex',
+          'activeTurnPlayerId', 'pot', 'sidePots', 'currentBet',
+          'minRaiseDelta', 'allInRunoutPending', 'settings', 'history',
+          'lastWinnerBanner', 'canUndo', 'undoStack', 'vpipTracked',
+          'pfrTracked', 'createdAt', 'updatedAt'
+        ])
+        && isValidRoomCode(data.code)
+        && data.hostId is string && data.hostId.size() >= 1 && data.hostId.size() <= 128
+        && data.stage in ['WAITING', 'PREFLOP', 'FLOP', 'TURN', 'RIVER', 'SHOWDOWN']
+        && data.handNumber is int && data.handNumber >= 0
+        && data.players is list && data.players.size() >= 1 && data.players.size() <= 12
+        && data.players[0] is map
+        && data.players[0].id is string && data.players[0].id.size() <= 128
+        && data.players[0].name is string && data.players[0].name.size() <= 40
+        && data.dealerSeatIndex is int && data.dealerSeatIndex >= 0 && data.dealerSeatIndex < 12
+        && (data.smallBlindSeatIndex == null || (data.smallBlindSeatIndex is int && data.smallBlindSeatIndex >= 0 && data.smallBlindSeatIndex < 12))
+        && (data.bigBlindSeatIndex == null || (data.bigBlindSeatIndex is int && data.bigBlindSeatIndex >= 0 && data.bigBlindSeatIndex < 12))
+        && (data.activeTurnPlayerId == null || (data.activeTurnPlayerId is string && data.activeTurnPlayerId.size() <= 128))
+        && data.pot is int && data.pot >= 0
+        && data.sidePots is list && data.sidePots.size() <= 12
+        && data.currentBet is int && data.currentBet >= 0
+        && data.minRaiseDelta is int && data.minRaiseDelta >= 0
+        && data.allInRunoutPending is bool
+        && isValidSettings(data.settings)
+        && data.history is list && data.history.size() <= 50
+        && (data.lastWinnerBanner == null || data.lastWinnerBanner is map)
+        && data.canUndo is bool
+        && data.undoStack is list && data.undoStack.size() <= 10
+        && data.vpipTracked is list && data.vpipTracked.size() <= 12 && (data.vpipTracked.size() == 0 || data.vpipTracked[0] is string)
+        && data.pfrTracked is list && data.pfrTracked.size() <= 12 && (data.pfrTracked.size() == 0 || data.pfrTracked[0] is string)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /rooms/{roomCode} {
+      // Room-code-only get (no collection list scraping allowed)
+      allow get: if isValidRoomCode(roomCode);
+      allow list: if false;
+
+      allow create: if isValidRoomCode(roomCode)
+        && isValidPokerRoom(incoming())
+        && incoming().code == roomCode
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidRoomCode(roomCode)
+        && isValidPokerRoom(incoming())
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'hostId', 'stage', 'handNumber', 'players',
+          'dealerSeatIndex', 'smallBlindSeatIndex', 'bigBlindSeatIndex',
+          'activeTurnPlayerId', 'pot', 'sidePots', 'currentBet',
+          'minRaiseDelta', 'allInRunoutPending', 'settings', 'history',
+          'lastWinnerBanner', 'canUndo', 'undoStack', 'vpipTracked',
+          'pfrTracked', 'updatedAt'
+        ]);
+
+      allow delete: if isValidRoomCode(roomCode);
+    }
+  }
+}

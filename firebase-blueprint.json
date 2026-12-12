@@ -1,0 +1,65 @@
+{
+  "entities": {
+    "PokerRoom": {
+      "title": "PokerRoom",
+      "description": "Live synchronized digital poker chip table state with no user PII.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 4, "maxLength": 8, "pattern": "^[A-Z0-9]+$" },
+        "hostId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "stage": { "type": "string", "enum": ["WAITING", "PREFLOP", "FLOP", "TURN", "RIVER", "SHOWDOWN"] },
+        "handNumber": { "type": "integer" },
+        "players": { "type": "array" },
+        "dealerSeatIndex": { "type": "integer" },
+        "smallBlindSeatIndex": { "type": "integer" },
+        "bigBlindSeatIndex": { "type": "integer" },
+        "activeTurnPlayerId": { "type": "string", "maxLength": 128 },
+        "pot": { "type": "integer" },
+        "sidePots": { "type": "array" },
+        "currentBet": { "type": "integer" },
+        "minRaiseDelta": { "type": "integer" },
+        "allInRunoutPending": { "type": "boolean" },
+        "settings": { "type": "object" },
+        "history": { "type": "array" },
+        "lastWinnerBanner": { "type": "object" },
+        "canUndo": { "type": "boolean" },
+        "undoStack": { "type": "array" },
+        "vpipTracked": { "type": "array" },
+        "pfrTracked": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "code",
+        "hostId",
+        "stage",
+        "handNumber",
+        "players",
+        "dealerSeatIndex",
+        "smallBlindSeatIndex",
+        "bigBlindSeatIndex",
+        "activeTurnPlayerId",
+        "pot",
+        "sidePots",
+        "currentBet",
+        "minRaiseDelta",
+        "allInRunoutPending",
+        "settings",
+        "history",
+        "lastWinnerBanner",
+        "canUndo",
+        "undoStack",
+        "vpipTracked",
+        "pfrTracked",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/rooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/PokerRoom" },
+      "description": "Active poker tables keyed by short room code; deleted automatically when closed."
+    }
+  }
+}
