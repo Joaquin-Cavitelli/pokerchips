@@ -87,16 +87,6 @@ export function BettingDock({
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 font-medium">
             Jugadores All-In · Esperando revelar cartas en mesa
           </p>
-          {room.canUndo && (
-            <button
-              type="button"
-              onClick={onUndo}
-              className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Undo2 className="w-3.5 h-3.5" />
-              Deshacer
-            </button>
-          )}
         </div>
       </div>
     );
@@ -116,16 +106,6 @@ export function BettingDock({
                 : 'Observando mesa'}
             </p>
           </div>
-          {room.canUndo && (
-            <button
-              type="button"
-              onClick={onUndo}
-              className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Undo2 className="w-3.5 h-3.5" />
-              Deshacer
-            </button>
-          )}
         </div>
       </div>
     );

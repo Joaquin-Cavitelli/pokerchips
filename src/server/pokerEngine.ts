@@ -261,17 +261,52 @@ function saveUndoSnapshot(room: InternalRoom): void {
     vpipTracked: Array.from(room.vpipTracked),
     pfrTracked: Array.from(room.pfrTracked),
   };
-  room.undoStack.push(snapshot);
-  if (room.undoStack.length > 15) {
-    room.undoStack.shift();
-  }
+  // Only keep 1 turn in the undo stack
+  room.undoStack = [snapshot];
   room.state.canUndo = true;
 }
 
-export function undoLastAction(room: InternalRoom): { ok: true } | { ok: false; error: string } {
-  const snap = room.undoStack.pop();
+export function canPlayerUndo(state: RoomState, requesterId: string): boolean {
+  if (!state.canUndo || !state.activeTurnPlayerId) return false;
+  if (
+    state.stage === 'WAITING' ||
+    state.stage === 'SHOWDOWN' ||
+    state.allInRunoutPending
+  ) {
+    return false;
+  }
+  const activePlayer = state.players.find((p) => p.id === state.activeTurnPlayerId);
+  if (!activePlayer) return false;
+  const isHost = state.hostId === requesterId;
+  return (
+    activePlayer.id === requesterId ||
+    (isHost && (activePlayer.isLocalGuest || !activePlayer.connected))
+  );
+}
+
+export function undoLastAction(
+  room: InternalRoom,
+  requesterId?: string
+): { ok: true } | { ok: false; error: string } {
+  if (!room.state.canUndo || room.undoStack.length === 0) {
+    return { ok: false, error: 'No hay acciones para deshacer.' };
+  }
+  if (requesterId && !canPlayerUndo(room.state, requesterId)) {
+    return {
+      ok: false,
+      error: 'Solo el jugador siguiente en turno puede deshacer la jugada anterior.',
+    };
+  }
+  const snap = room.undoStack[room.undoStack.length - 1];
   if (!snap) {
     return { ok: false, error: 'No hay acciones para deshacer.' };
+  }
+  if (
+    requesterId &&
+    snap.state.activeTurnPlayerId === requesterId &&
+    room.state.activeTurnPlayerId === requesterId
+  ) {
+    return { ok: false, error: 'No puedes deshacer tu propia jugada.' };
   }
   // Preserve current connection flags so live sockets don't flicker offline
   const connMap = new Map(room.state.players.map((p) => [p.id, p.connected]));
@@ -283,7 +318,9 @@ export function undoLastAction(room: InternalRoom): { ok: true } | { ok: false; 
   });
   room.vpipTracked = new Set(snap.vpipTracked);
   room.pfrTracked = new Set(snap.pfrTracked);
-  room.state.canUndo = room.undoStack.length > 0;
+  // Strictly 1 undo allowed; clear stack and disable further undo
+  room.undoStack = [];
+  room.state.canUndo = false;
   room.lastUpdatedAt = Date.now();
   return { ok: true };
 }
@@ -496,6 +533,8 @@ export function handlePlayerAction(
     action = 'CHECK';
   }
 
+  const prevUndoStack = [...room.undoStack];
+  const prevCanUndo = room.state.canUndo;
   saveUndoSnapshot(room);
 
   if (action === 'FOLD') {
@@ -598,8 +637,8 @@ export function handlePlayerAction(
     const chipsToPut = targetBet - player.currentBet;
 
     if (chipsToPut <= 0) {
-      room.undoStack.pop();
-      room.state.canUndo = room.undoStack.length > 0;
+      room.undoStack = prevUndoStack;
+      room.state.canUndo = prevCanUndo;
       return { ok: false, error: 'El monto de apuesta debe ser mayor a tu apuesta actual.' };
     }
 
@@ -609,8 +648,8 @@ export function handlePlayerAction(
       : state.currentBet + state.minRaiseDelta;
 
     if (targetBet < minValidTarget && targetBet < maxTotalBet) {
-      room.undoStack.pop();
-      room.state.canUndo = room.undoStack.length > 0;
+      room.undoStack = prevUndoStack;
+      room.state.canUndo = prevCanUndo;
       return {
         ok: false,
         error: `La apuesta mínima es ${minValidTarget} (o All-In por ${maxTotalBet}).`,
@@ -677,6 +716,21 @@ export function handlePlayerAction(
 
   state.sidePots = computeSidePots(state.players);
   advanceAfterAction(room, player.seatIndex);
+
+  const currentStage = state.stage as HandStage;
+  const nextTurnId = state.activeTurnPlayerId;
+  const hasDistinctNextPlayer =
+    currentStage !== 'WAITING' &&
+    currentStage !== 'SHOWDOWN' &&
+    !state.allInRunoutPending &&
+    Boolean(nextTurnId) &&
+    nextTurnId !== actorId;
+
+  if (!hasDistinctNextPlayer) {
+    room.undoStack = [];
+    state.canUndo = false;
+  }
+
   room.lastUpdatedAt = Date.now();
   return { ok: true };
 }
@@ -819,7 +873,8 @@ export function advanceAllInStage(room: InternalRoom): { ok: true } | { ok: fals
   if (!state.allInRunoutPending) {
     return { ok: false, error: 'No hay una corrida All-In pendiente.' };
   }
-  saveUndoSnapshot(room);
+  room.undoStack = [];
+  state.canUndo = false;
   moveToNextStage(room);
   room.lastUpdatedAt = Date.now();
   return { ok: true };
@@ -852,7 +907,8 @@ export function awardPots(
     }
   }
 
-  saveUndoSnapshot(room);
+  room.undoStack = [];
+  state.canUndo = false;
 
   const payouts = new Map<string, number>();
   for (const pot of pots) {
@@ -960,6 +1016,48 @@ export function updateSettings(
   state.settings = { smallBlind: sb, bigBlind: bb, ante, startingStack, chipValues };
   state.minRaiseDelta = bb;
   pushEvent(state, `Ciegas actualizadas a ${sb}/${bb}${ante > 0 ? ` (Ante ${ante})` : ''}`);
+  room.lastUpdatedAt = Date.now();
+  return { ok: true };
+}
+
+export function getDealerPlayer(state: RoomState): Player | undefined {
+  return state.players.find((p) => p.seatIndex === state.dealerSeatIndex);
+}
+
+export function canControlDealerActions(
+  state: RoomState,
+  playerId: string
+): boolean {
+  const isHost = state.hostId === playerId;
+  const dealer = getDealerPlayer(state);
+  if (!dealer) return isHost;
+  if (dealer.id === playerId) return true;
+  if (isHost && (dealer.isLocalGuest || !dealer.connected)) return true;
+  return false;
+}
+
+export function removePlayerFromRoom(
+  room: InternalRoom,
+  targetPlayerId: string
+): { ok: true } | { ok: false; error: string } {
+  const { state } = room;
+  if (state.stage !== 'WAITING') {
+    return { ok: false, error: 'Espera a terminar la mano para quitar un jugador.' };
+  }
+  if (targetPlayerId === state.hostId) {
+    return { ok: false, error: 'El anfitrión no puede eliminarse a sí mismo.' };
+  }
+  const removed = state.players.find((p) => p.id === targetPlayerId);
+  if (!removed) {
+    return { ok: false, error: 'Jugador no encontrado.' };
+  }
+  state.players = state.players.filter((p) => p.id !== targetPlayerId);
+  if (removed.seatIndex === state.dealerSeatIndex && state.players.length > 0) {
+    const nextDealer =
+      findNextEligiblePlayer(state.players, removed.seatIndex, () => true) ??
+      getSortedPlayers(state)[0];
+    state.dealerSeatIndex = nextDealer.seatIndex;
+  }
   room.lastUpdatedAt = Date.now();
   return { ok: true };
 }

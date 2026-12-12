@@ -11,12 +11,14 @@ import {
 import {
   advanceAllInStage,
   awardPots,
+  canControlDealerActions,
   createRoom as engineCreateRoom,
   generateRoomCode,
   handlePlayerAction,
   type InternalRoom,
   joinOrReconnectPlayer,
   rebuyPlayer,
+  removePlayerFromRoom,
   startNewHand,
   undoLastAction,
   updateSettings,
@@ -157,6 +159,10 @@ export function usePokerSocket() {
       if (!room) return;
 
       if (msg.type === 'START_HAND') {
+        if (!canControlDealerActions(room.state, playerId)) {
+          setErrorMsg('Solo el dealer puede iniciar la mano.');
+          return;
+        }
         const res = startNewHand(room);
         if (!res.ok) {
           setErrorMsg(res.error);
@@ -176,13 +182,17 @@ export function usePokerSocket() {
           return;
         }
       } else if (msg.type === 'AWARD_POTS') {
+        if (!canControlDealerActions(room.state, playerId)) {
+          setErrorMsg('Solo el dealer puede decidir quién se lleva el pozo.');
+          return;
+        }
         const res = awardPots(room, msg.potWinners);
         if (!res.ok) {
           setErrorMsg(res.error);
           return;
         }
       } else if (msg.type === 'UNDO_ACTION') {
-        const res = undoLastAction(room);
+        const res = undoLastAction(room, playerId);
         if (!res.ok) {
           setErrorMsg(res.error);
           return;
@@ -203,17 +213,11 @@ export function usePokerSocket() {
           return;
         }
       } else if (msg.type === 'REMOVE_PLAYER') {
-        if (room.state.stage !== 'WAITING') {
-          setErrorMsg('Espera a terminar la mano para quitar un jugador.');
+        const res = removePlayerFromRoom(room, msg.targetPlayerId);
+        if (!res.ok) {
+          setErrorMsg(res.error);
           return;
         }
-        if (msg.targetPlayerId === room.state.hostId) {
-          setErrorMsg('El anfitrión no puede eliminarse a sí mismo.');
-          return;
-        }
-        room.state.players = room.state.players.filter(
-          (p) => p.id !== msg.targetPlayerId
-        );
       } else if (msg.type === 'TOGGLE_SIT_OUT') {
         const targetId = msg.targetPlayerId ?? playerId;
         const player = room.state.players.find((p) => p.id === targetId);
@@ -273,6 +277,12 @@ export function usePokerSocket() {
         const isHost = room.state.hostId === playerId;
 
         if (msg.type === 'START_HAND') {
+          if (!canControlDealerActions(room.state, playerId)) {
+            return {
+              ok: false,
+              error: 'Solo el dealer puede iniciar la mano.',
+            };
+          }
           return startNewHand(room);
         }
         if (msg.type === 'PLAYER_ACTION') {
@@ -293,10 +303,16 @@ export function usePokerSocket() {
           return advanceAllInStage(room);
         }
         if (msg.type === 'AWARD_POTS') {
+          if (!canControlDealerActions(room.state, playerId)) {
+            return {
+              ok: false,
+              error: 'Solo el dealer puede decidir quién se lleva el pozo.',
+            };
+          }
           return awardPots(room, msg.potWinners);
         }
         if (msg.type === 'UNDO_ACTION') {
-          return undoLastAction(room);
+          return undoLastAction(room, playerId);
         }
         if (msg.type === 'REBUY_PLAYER') {
           if (!isHost && msg.targetPlayerId !== playerId) {
@@ -323,22 +339,7 @@ export function usePokerSocket() {
           if (!isHost) {
             return { ok: false, error: 'Solo el anfitrión puede quitar jugadores.' };
           }
-          if (room.state.stage !== 'WAITING') {
-            return {
-              ok: false,
-              error: 'Espera a terminar la mano para quitar un jugador.',
-            };
-          }
-          if (msg.targetPlayerId === room.state.hostId) {
-            return {
-              ok: false,
-              error: 'El anfitrión no puede eliminarse a sí mismo.',
-            };
-          }
-          room.state.players = room.state.players.filter(
-            (p) => p.id !== msg.targetPlayerId
-          );
-          return { ok: true };
+          return removePlayerFromRoom(room, msg.targetPlayerId);
         }
         if (msg.type === 'TOGGLE_SIT_OUT') {
           const targetId = msg.targetPlayerId ?? playerId;

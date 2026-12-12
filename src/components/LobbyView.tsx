@@ -1,10 +1,8 @@
 import {
   ArrowRight,
-  Layers,
   Plus,
   RefreshCw,
   Smartphone,
-  Users,
   WifiOff,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -102,37 +100,6 @@ export function LobbyView({
           <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-lg">
             Cada jugador apuesta desde su celular en tiempo real. El pozo, las ciegas, las cartas de etapa y las estadísticas se sincronizan al instante en toda la mesa.
           </p>
-        </div>
-
-        {/* 3 concise functional highlights */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-1 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
-          <div className="flex items-start gap-3">
-            <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
-              <Users className="w-4 h-4" />
-            </div>
-            <div>
-              <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                Pozo en vivo entre celulares
-              </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Escanea el QR de la mesa y suma apuestas con gestos táctiles.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-start gap-3">
-            <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0 mt-0.5">
-              <Layers className="w-4 h-4" />
-            </div>
-            <div>
-              <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                Etapas con cartas Joker
-              </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Preflop boca abajo y Flop, Turn y River boca arriba para seguir el ritmo físico.
-              </p>
-            </div>
-          </div>
         </div>
       </div>
 

@@ -11,6 +11,7 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import { type RefObject, useEffect, useRef, useState } from 'react';
 import type { Player, RoomState } from '../shared/pokerTypes';
+import { canControlDealerActions } from '../server/pokerEngine';
 import { soundFX } from '../utils/sound';
 import { JokerCommunityCards } from './JokerCommunityCards';
 import {
@@ -52,7 +53,7 @@ export function PokerTableView({
   onOpenPlayers,
   onOpenInvite,
 }: PokerTableViewProps) {
-  const isHost = room.hostId === yourPlayerId;
+  const canControlDealer = canControlDealerActions(room, yourPlayerId);
   const prevTurnRef = useRef<string | null>(null);
   const prevWinnerHandRef = useRef<number | null>(null);
 
@@ -380,21 +381,31 @@ export function PokerTableView({
             )}
           </AnimatePresence>
 
-          {/* WAITING: Deal New Hand or Invite */}
+          {/* WAITING: Deal New Hand (Dealer only) or Invite */}
           {room.stage === 'WAITING' && (
             <div className="w-full max-w-sm flex flex-col sm:flex-row items-center justify-center gap-2.5">
               {eligibleToStartCount >= 2 ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundFX.cardFlip();
-                    onStartHand();
-                  }}
-                  className="w-full min-h-[48px] px-5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-md shadow-emerald-700/15 active:scale-[0.98] transition-all whitespace-nowrap"
-                >
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>{room.handNumber === 0 ? 'Repartir primera mano' : 'Repartir nueva mano'}</span>
-                </button>
+                canControlDealer ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.cardFlip();
+                      onStartHand();
+                    }}
+                    className="w-full min-h-[48px] px-5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-md shadow-emerald-700/15 active:scale-[0.98] transition-all whitespace-nowrap"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>
+                      {room.handNumber === 0 ? 'Repartir primera mano' : 'Repartir nueva mano'}
+                    </span>
+                  </button>
+                ) : (
+                  <div className="w-full min-h-[48px] px-4 rounded-2xl bg-white/80 dark:bg-slate-900/75 border border-slate-200/80 dark:border-slate-800 flex items-center justify-center text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 text-center">
+                    {room.handNumber === 0
+                      ? `Esperando a ${dealerPlayer?.name ?? 'el dealer'} (D) para iniciar la mano`
+                      : `Esperando a ${dealerPlayer?.name ?? 'el dealer'} (D) para la siguiente mano`}
+                  </div>
+                )
               ) : (
                 <div className="w-full flex flex-col items-center gap-2.5 text-center">
                   <p className="text-xs text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
@@ -434,17 +445,21 @@ export function PokerTableView({
             </button>
           )}
 
-          {/* SHOWDOWN: Select Winner(s) based on Physical Cards */}
+          {/* SHOWDOWN: Select Winner(s) based on Physical Cards (Dealer only) */}
           {room.stage === 'SHOWDOWN' && (
             <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 flex flex-col gap-3.5 shadow-sm">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                     <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                    Elegir ganador con cartas físicas
+                    {canControlDealer
+                      ? 'Elegir ganador con cartas físicas'
+                      : `Showdown · Decide ${dealerPlayer?.name ?? 'el dealer'} (D)`}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Toca uno o más jugadores si hubo empate
+                    {canControlDealer
+                      ? 'Toca uno o más jugadores si hubo empate'
+                      : 'Solo el dealer puede elegir al ganador y entregar el pozo'}
                   </p>
                 </div>
               </div>
@@ -471,6 +486,16 @@ export function PokerTableView({
                     </div>
                     <div className="grid grid-cols-2 gap-2">
                       {eligiblePlayers.map((p) => {
+                        if (!canControlDealer) {
+                          return (
+                            <div
+                              key={p.id}
+                              className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 flex items-center"
+                            >
+                              <span className="text-xs font-semibold truncate">{p.name}</span>
+                            </div>
+                          );
+                        }
                         const isPicked = selected.includes(p.id);
                         return (
                           <button
@@ -497,14 +522,16 @@ export function PokerTableView({
                 );
               })}
 
-              <button
-                type="button"
-                disabled={!allPotsAssigned}
-                onClick={() => onAwardPots(potSelections)}
-                className="w-full min-h-[48px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm transition-all active:scale-[0.98]"
-              >
-                Entregar pozo
-              </button>
+              {canControlDealer && (
+                <button
+                  type="button"
+                  disabled={!allPotsAssigned}
+                  onClick={() => onAwardPots(potSelections)}
+                  className="w-full min-h-[48px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm transition-all active:scale-[0.98]"
+                >
+                  Entregar pozo
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -521,13 +548,6 @@ export function PokerTableView({
             })}
           </span>
         </div>
-      )}
-
-      {/* Subtle Host Hint if not host and waiting */}
-      {!isHost && room.stage === 'WAITING' && room.handNumber === 0 && (
-        <p className="text-center text-xs text-slate-400 dark:text-slate-500">
-          Cualquier jugador puede iniciar la mano cuando estén listos
-        </p>
       )}
     </div>
   );
